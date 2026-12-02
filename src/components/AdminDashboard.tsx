@@ -860,9 +860,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       <header className="bg-stone-950 text-white border-b border-stone-800 sticky top-0 z-40 shadow-sm">
         <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-3.5 flex items-center justify-between">
           <div className="flex items-center gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/20 text-amber-400 flex items-center justify-center font-black text-lg border border-amber-500/30 shadow-inner">
-              ⚡
-            </div>
+            <img src="/favicon.svg" alt="" aria-hidden="true" width={36} height={36} className="w-9 h-9 rounded-xl shadow-inner" />
             <div>
               <div className="flex items-center gap-2">
                 <h1 className="font-extrabold text-base leading-tight text-white tracking-tight">Painel da Equipe</h1>

@@ -1,0 +1,13 @@
+{
+  "nome": "Gestão de Compras",
+  "bg": "#1c1917",
+  "bg2": "#292524",
+  "accent": "#f59e0b",
+  "ink": "#1c1917",
+  "on_bg": "#ffffff",
+  "tagline_pt": "Pedido, aprovação e compra num só fluxo",
+  "tagline_en": "Request, approve and buy in a single flow",
+  "chips_pt": ["Pedidos", "Aprovação", "Notas fiscais"],
+  "chips_en": ["Requests", "Approval", "Receipts"],
+  "conceito": "Uma sacola de compras com um check de aprovação: cada pedido da cozinha vira compra conferida e fechada. O grafite e o âmbar vêm do próprio app (cabeçalho escuro e destaques âmbar), passando organização e confiança com um toque caloroso de hospitalidade."
+}

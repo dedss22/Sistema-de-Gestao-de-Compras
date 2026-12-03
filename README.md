@@ -1,3 +1,5 @@
+<p align="center"><img src="brand/logo.svg" alt="Gestão de Compras" width="420"></p>
+
 # 🛍️ Sistema de Gestão de Compras & Cardápio Digital da Estadia
 
 Sistema completo e progressivo (PWA Mobile-First) para **equipe de gerência e cozinheiras de casas de temporada de alto padrão** (Trancoso, Caraíva, Arraial d'Ajuda, Barra Grande, etc.).

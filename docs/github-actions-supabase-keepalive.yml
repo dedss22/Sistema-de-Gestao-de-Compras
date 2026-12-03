@@ -1,0 +1,79 @@
+name: Supabase Keep-Alive
+
+on:
+  schedule:
+    - cron: '25 12 * * *' # 09:25 BRT (12:25 UTC) todos os dias
+  workflow_dispatch:
+
+jobs:
+  keepalive:
+    name: Ping Supabase (Backup Diário)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Executar ping de keep-alive no Supabase
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+          KEEPALIVE_PING_URL: ${{ secrets.KEEPALIVE_PING_URL }}
+        run: |
+          set -euo pipefail
+
+          if [ -n "${SUPABASE_URL}" ] && [ -n "${SUPABASE_ANON_KEY}" ]; then
+            BASE_URL="${SUPABASE_URL%/}"
+            echo "Executando ping direto na API REST do Supabase..."
+
+            HTTP_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 \
+              -H "apikey: ${SUPABASE_ANON_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+              -H "Accept: application/json" \
+              "${BASE_URL}/rest/v1/estadias?select=id&limit=1" || true)
+            HTTP_CODE="${HTTP_CODE:-000}"
+
+            if [[ "${HTTP_CODE}" =~ ^[0-9]+$ ]] && [ "${HTTP_CODE}" -ge 200 ] && [ "${HTTP_CODE}" -lt 300 ]; then
+              echo "Keep-alive concluído via REST /estadias (HTTP ${HTTP_CODE})."
+              exit 0
+            fi
+
+            echo "REST /estadias retornou HTTP ${HTTP_CODE}; tentando fallback RPC obter_estadia..."
+            RPC_CODE=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 15 \
+              -X POST \
+              -H "apikey: ${SUPABASE_ANON_KEY}" \
+              -H "Authorization: Bearer ${SUPABASE_ANON_KEY}" \
+              -H "Content-Type: application/json" \
+              -H "Accept: application/json" \
+              -d '{"p_codigo":"__keepalive__"}' \
+              "${BASE_URL}/rest/v1/rpc/obter_estadia" || true)
+            RPC_CODE="${RPC_CODE:-000}"
+
+            if [[ "${RPC_CODE}" =~ ^[0-9]+$ ]] && [ "${RPC_CODE}" -ge 200 ] && [ "${RPC_CODE}" -lt 300 ]; then
+              echo "Keep-alive concluído via fallback RPC obter_estadia (HTTP ${RPC_CODE})."
+              exit 0
+            fi
+
+            echo "::error::Falha no keep-alive direto do Supabase (REST=${HTTP_CODE}, RPC=${RPC_CODE})."
+            exit 1
+          elif [ -n "${KEEPALIVE_PING_URL}" ]; then
+            echo "Secrets diretos do Supabase ausentes; executando ping via KEEPALIVE_PING_URL..."
+            PING_CODE=$(curl -sS -o /tmp/ping-response.json -w "%{http_code}" --max-time 20 \
+              "${KEEPALIVE_PING_URL}" || true)
+            PING_CODE="${PING_CODE:-000}"
+
+            if [ -f /tmp/ping-response.json ]; then
+              cat /tmp/ping-response.json
+              echo ""
+            fi
+
+            if [[ "${PING_CODE}" =~ ^[0-9]+$ ]] && [ "${PING_CODE}" -ge 200 ] && [ "${PING_CODE}" -lt 300 ]; then
+              echo "Keep-alive concluído via KEEPALIVE_PING_URL (HTTP ${PING_CODE})."
+              exit 0
+            fi
+
+            echo "::error::KEEPALIVE_PING_URL retornou HTTP ${PING_CODE}."
+            exit 1
+          else
+            echo "Nenhum secret opcional do GitHub Actions configurado (SUPABASE_URL + SUPABASE_ANON_KEY ou KEEPALIVE_PING_URL)."
+            echo "A Netlify Scheduled Function (netlify/functions/supabase-keepalive.mts, cron 15 11 * * * UTC / 08:15 BRT) já executa o keep-alive diariamente usando as variáveis VITE_SUPABASE_URL e VITE_SUPABASE_ANON_KEY do Netlify."
+            echo "Finalizando com sucesso para evitar alertas desnecessários caso o usuário utilize apenas o Netlify."
+            exit 0
+          fi

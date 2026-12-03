@@ -73,10 +73,13 @@ export async function adicionarAnexosPedido(
 
   if (isSupabaseConfigured()) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('pedidos')
         .update({ anexos: desidratarAnexosParaBanco(ped.anexos || []) })
         .eq('id', pedidoId);
+      if (error) {
+        console.warn('Supabase attachments update warning:', error);
+      }
     } catch (err) {
       console.warn('Supabase attachments update warning:', err);
     }
@@ -157,10 +160,13 @@ export async function atualizarAnexoPedido(
 
   if (isSupabaseConfigured()) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('pedidos')
         .update({ anexos: desidratarAnexosParaBanco(ped.anexos || []) })
         .eq('id', pedidoId);
+      if (error) {
+        console.warn('Supabase attachments update warning:', error);
+      }
     } catch (err) {
       console.warn('Supabase attachments update warning:', err);
     }
@@ -187,10 +193,13 @@ export async function removerAnexoPedido(pedidoId: string, anexoId: string): Pro
 
   if (isSupabaseConfigured()) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('pedidos')
         .update({ anexos: desidratarAnexosParaBanco(ped.anexos || []) })
         .eq('id', pedidoId);
+      if (error) {
+        console.warn('Supabase attachments update warning:', error);
+      }
     } catch (err) {
       console.warn('Supabase attachments update warning:', err);
     }
@@ -296,10 +305,13 @@ export async function registrarPagamentoNotaPedido(
 
   if (isSupabaseConfigured()) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('pedidos')
         .update({ anexos: desidratarAnexosParaBanco(ped.anexos || []) })
         .eq('id', pedidoId);
+      if (error) {
+        console.warn('Supabase attachments update warning:', error);
+      }
     } catch (err) {
       console.warn('Supabase attachments update warning:', err);
     }

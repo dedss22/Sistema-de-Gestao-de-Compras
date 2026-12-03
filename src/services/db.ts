@@ -28,10 +28,19 @@ export type {
   DadosRegistrarPagamentoNota
 } from './db/types';
 
+export type {
+  TipoErroSupabase,
+  ErroSupabaseClassificado,
+  StatusSaudeSupabase
+} from './db/client';
+
 export {
   isSupabaseConfigured,
   supabase,
-  sanitizarTermoPostgrest
+  sanitizarTermoPostgrest,
+  classificarErroSupabase,
+  verificarSaudeSupabase,
+  comRetrySupabase
 } from './db/client';
 
 export {

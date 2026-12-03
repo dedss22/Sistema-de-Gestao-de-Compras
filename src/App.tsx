@@ -1,4 +1,4 @@
-import React, { Suspense, useState, useEffect, useMemo } from 'react';
+import React, { Suspense, useState, useEffect, useMemo, useCallback } from 'react';
 import { ItemCatalogo, ItemPedido, FornecedorId, Pedido, KitPronto } from './types';
 import { FORNECEDORES } from './data/fornecedores';
 import { SupplierTabs } from './components/SupplierTabs';
@@ -10,7 +10,11 @@ import { ReviewModal } from './components/ReviewModal';
 import { ConfirmationScreen } from './components/ConfirmationScreen';
 import { ClientApprovalView } from './components/ClientApprovalView';
 import { saveDraft, loadDraft, saveOrder, getOrderById } from './services/storage';
-import { obterEstadiaPorCodigo, criarPedido } from './services/db';
+import {
+  obterEstadiaPorCodigo,
+  criarPedido,
+  classificarErroSupabase
+} from './services/db';
 import { enviarPedido } from './services/enviarPedido';
 import { CozinheiraBoasVindasModal } from './components/CozinheiraBoasVindasModal';
 import { PedidoSucessoModal } from './components/PedidoSucessoModal';
@@ -159,11 +163,56 @@ export const App: React.FC = () => {
     if (new URLSearchParams(window.location.search).get('aprovar')) return false;
     return /^\/e\/([a-zA-Z0-9_-]+)/.test(window.location.pathname);
   });
-  const [erroEstadia, setErroEstadia] = useState<'invalido' | 'encerrada' | null>(null);
+  const [erroEstadia, setErroEstadia] = useState<'invalido' | 'encerrada' | 'erroConexao' | null>(null);
+  const [mensagemErroConexao, setMensagemErroConexao] = useState<string>('');
   const [cozinheiraNome, setCozinheiraNome] = useState<string>(() => {
     return localStorage.getItem('cozinheira_nome') || '';
   });
   const [mostrarModalBoasVindas, setMostrarModalBoasVindas] = useState<boolean>(true);
+
+  const carregarEstadiaPorCodigo = useCallback(async (codigoUrl: string) => {
+    setCarregandoEstadia(true);
+    setErroEstadia(null);
+    setMensagemErroConexao('');
+
+    try {
+      const res = await obterEstadiaPorCodigo(codigoUrl);
+      if (!res) {
+        setErroEstadia('invalido');
+      } else if (res.status !== 'ativa') {
+        setErroEstadia('encerrada');
+      } else {
+        const nomeCasaEstadia = res.casa || 'Casa de Temporada';
+        setCasaNome(nomeCasaEstadia);
+        setDataChegada(res.entrada || '');
+        setDataSaida(res.saida || '');
+        setNumHospedes(Number(res.hospedes) || 8);
+        setSlugCasa(`estadia-${codigoUrl}`);
+        setTotalPedidosEstadia(res.total_pedidos ?? 0);
+
+        // SEMPRE abrir o cardápio com o carrinho limpo (sem rascunho anterior)
+        setItensPedido({});
+        localStorage.removeItem(`lista_compras_rascunho_${codigoUrl}`);
+        setDraftSavedAt('');
+
+        // Cozinheira: SEMPRE abrir o modal para pedir/confirmar o nome de quem está fazendo este pedido
+        const nomeSalvo = localStorage.getItem('cozinheira_nome') || '';
+        setCozinheiraNome(nomeSalvo.trim());
+        setMostrarModalBoasVindas(true);
+      }
+    } catch (err) {
+      console.error('Erro ao obter estadia:', err);
+      const classificado = classificarErroSupabase(err);
+      if (classificado.tipo === 'nao_encontrado') {
+        setErroEstadia('invalido');
+      } else {
+        setErroEstadia('erroConexao');
+        setMensagemErroConexao(classificado.mensagemAmigavel);
+      }
+    } finally {
+      setCarregandoEstadia(false);
+    }
+  }, []);
 
   // É o 1º pedido da estadia? (Itens recomendados e essenciais aparecem APENAS no 1º pedido)
   const isPrimeiroPedido = useMemo(() => {
@@ -231,41 +280,12 @@ export const App: React.FC = () => {
     const codigoUrl = matchEstadia ? matchEstadia[1] : null;
 
     if (codigoUrl) {
-      obterEstadiaPorCodigo(codigoUrl)
-        .then((res: any) => {
-          if (!res) {
-            setErroEstadia('invalido');
-          } else if (res.status !== 'ativa') {
-            setErroEstadia('encerrada');
-          } else {
-            const nomeCasaEstadia = res.casa || 'Casa de Temporada';
-            setCasaNome(nomeCasaEstadia);
-            setDataChegada(res.entrada || '');
-            setDataSaida(res.saida || '');
-            setNumHospedes(Number(res.hospedes) || 8);
-            setSlugCasa(`estadia-${codigoUrl}`);
-            setTotalPedidosEstadia(res.total_pedidos ?? 0);
-
-            // SEMPRE abrir o cardápio com o carrinho limpo (sem rascunho anterior)
-            setItensPedido({});
-            localStorage.removeItem(`lista_compras_rascunho_${codigoUrl}`);
-            setDraftSavedAt('');
-
-            // Cozinheira: SEMPRE abrir o modal para pedir/confirmar o nome de quem está fazendo este pedido
-            const nomeSalvo = localStorage.getItem('cozinheira_nome') || '';
-            setCozinheiraNome(nomeSalvo.trim());
-            setMostrarModalBoasVindas(true);
-          }
-        })
-        .catch((err) => {
-          console.error('Erro ao obter estadia:', err);
-          setErroEstadia('invalido');
-        })
-        .finally(() => {
-          setCarregandoEstadia(false);
-        });
+      const timer = setTimeout(() => {
+        void carregarEstadiaPorCodigo(codigoUrl);
+      }, 0);
 
       return () => {
+        clearTimeout(timer);
         window.removeEventListener('online', handleOnline);
         window.removeEventListener('offline', handleOffline);
         window.removeEventListener('popstate', handlePopState);
@@ -277,7 +297,7 @@ export const App: React.FC = () => {
       window.removeEventListener('offline', handleOffline);
       window.removeEventListener('popstate', handlePopState);
     };
-  }, []);
+  }, [carregarEstadiaPorCodigo]);
 
   // Salvamento Automático do Rascunho (aparelho e estadia)
   useEffect(() => {
@@ -663,6 +683,38 @@ export const App: React.FC = () => {
       <div className="min-h-screen bg-[#faf7f2] flex flex-col items-center justify-center p-6 text-center">
         <RefreshCw className="animate-spin text-amber-600 mb-3" size={32} />
         <p className="text-sm font-bold text-stone-700">Carregando cardápio da casa...</p>
+      </div>
+    );
+  }
+
+  // Se houver falha de conexão ou banco Supabase pausado/acordando (/e/:codigo)
+  if (erroEstadia === 'erroConexao') {
+    return (
+      <div className="min-h-screen bg-[#faf7f2] flex flex-col items-center justify-center p-6 text-center">
+        <div className="max-w-md w-full bg-white rounded-3xl p-8 border border-amber-200 shadow-xl space-y-5 animate-in zoom-in-95">
+          <div className="w-16 h-16 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center mx-auto shadow-inner">
+            <WifiOff size={32} />
+          </div>
+          <div className="space-y-2">
+            <h2 className="text-xl font-black text-stone-900">
+              Sistema reconectando ao servidor
+            </h2>
+            <p className="text-sm text-stone-600 leading-relaxed font-medium">
+              {mensagemErroConexao ||
+                'O banco de dados pode estar acordando ou houve uma instabilidade na conexão. Aguarde alguns segundos e tente novamente.'}
+            </p>
+          </div>
+          {codigoEstadia && (
+            <button
+              type="button"
+              onClick={() => carregarEstadiaPorCodigo(codigoEstadia)}
+              className="w-full py-3.5 px-5 bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-stone-950 font-black rounded-2xl text-sm flex items-center justify-center gap-2 shadow-md transition-all cursor-pointer"
+            >
+              <RefreshCw size={16} />
+              <span>Tentar novamente</span>
+            </button>
+          )}
+        </div>
       </div>
     );
   }

@@ -1,4 +1,9 @@
-import { isSupabaseConfigured, sanitizarTermoPostgrest, supabase } from './client';
+import {
+  comRetrySupabase,
+  isSupabaseConfigured,
+  sanitizarTermoPostgrest,
+  supabase
+} from './client';
 import { obterAutorAtual } from './authService';
 import { registrarLogAuditoria } from './auditoriaService';
 import {
@@ -76,24 +81,27 @@ export async function listarEstadias({
   else if (status === 'arquivadas') statusNormalizado = 'arquivada';
 
   if (isSupabaseConfigured()) {
-    let query = supabase
-      .from('estadias')
-      .select('*, pedidos:pedidos(count)')
-      .order('criada_em', { ascending: false });
+    const data = await comRetrySupabase(async () => {
+      let query = supabase
+        .from('estadias')
+        .select('*, pedidos:pedidos(count)')
+        .order('criada_em', { ascending: false });
 
-    if (statusNormalizado && statusNormalizado !== 'todas') {
-      query = query.eq('status', statusNormalizado);
-    }
-
-    if (busca && busca.trim()) {
-      const termoSeguro = sanitizarTermoPostgrest(busca);
-      if (termoSeguro) {
-        query = query.or(`casa.ilike.%${termoSeguro}%,titular.ilike.%${termoSeguro}%`);
+      if (statusNormalizado && statusNormalizado !== 'todas') {
+        query = query.eq('status', statusNormalizado);
       }
-    }
 
-    const { data, error } = await query;
-    if (error) throw error;
+      if (busca && busca.trim()) {
+        const termoSeguro = sanitizarTermoPostgrest(busca);
+        if (termoSeguro) {
+          query = query.or(`casa.ilike.%${termoSeguro}%,titular.ilike.%${termoSeguro}%`);
+        }
+      }
+
+      const { data: rows, error } = await query;
+      if (error) throw error;
+      return rows;
+    });
 
     type EstadiaComCount = Estadia & { pedidos?: Array<{ count?: number }> };
     const estadiasMapeadas = ((data as EstadiaComCount[]) || []).map((estadia) => ({
@@ -339,14 +347,41 @@ export async function alterarStatusEstadia(
 ): Promise<Estadia> {
   const { autorNome, autorLogin } = await obterAutorAtual();
 
-  // Modo Localhost
   const estadias = obterEstadiasLocais();
   const idx = estadias.findIndex((e) => e.id === id);
-  if (idx === -1) throw new Error('Estadia não encontrada.');
 
-  const casaNome = estadias[idx].casa;
-  estadias[idx].status = novoStatus;
-  estadias[idx].atualizada_em = new Date().toISOString();
+  if (idx === -1 && !isSupabaseConfigured()) {
+    throw new Error('Estadia não encontrada.');
+  }
+
+  let estadiaAtualizada: Estadia | null = idx !== -1 ? { ...estadias[idx] } : null;
+  let casaNome = estadiaAtualizada?.casa || 'Estadia';
+  const agora = new Date().toISOString();
+
+  if (isSupabaseConfigured()) {
+    const { data, error } = await supabase
+      .from('estadias')
+      .update({
+        status: novoStatus,
+        atualizada_em: agora
+      })
+      .eq('id', id)
+      .select()
+      .single();
+
+    if (error) throw error;
+    if (data) {
+      estadiaAtualizada = data as Estadia;
+      casaNome = estadiaAtualizada.casa || casaNome;
+    }
+  }
+
+  if (!estadiaAtualizada) {
+    throw new Error('Estadia não encontrada.');
+  }
+
+  estadiaAtualizada.status = novoStatus;
+  estadiaAtualizada.atualizada_em = agora;
 
   let tituloLog = 'Status Alterado';
   let descLog = `${autorNome} alterou a estadia "${casaNome}" para ${novoStatus}.`;
@@ -356,40 +391,31 @@ export async function alterarStatusEstadia(
     tipoAcao = 'FINALIZAR_ESTADIA';
     tituloLog = 'Estadia Finalizada';
     descLog = `${autorNome} finalizou a estadia "${casaNome}". O link da cozinheira foi encerrado para novos pedidos.`;
-    estadias[idx].finalizada_por_nome = autorNome;
-    estadias[idx].finalizada_por_login = autorLogin;
-    estadias[idx].finalizada_em = new Date().toISOString();
+    estadiaAtualizada.finalizada_por_nome = autorNome;
+    estadiaAtualizada.finalizada_por_login = autorLogin;
+    estadiaAtualizada.finalizada_em = agora;
   } else if (novoStatus === 'arquivada') {
     tipoAcao = 'ARQUIVAR_ESTADIA';
     tituloLog = 'Estadia Arquivada';
     descLog = `${autorNome} arquivou a estadia "${casaNome}".`;
-    estadias[idx].arquivada_por_nome = autorNome;
-    estadias[idx].arquivada_por_login = autorLogin;
-    estadias[idx].arquivada_em = new Date().toISOString();
+    estadiaAtualizada.arquivada_por_nome = autorNome;
+    estadiaAtualizada.arquivada_por_login = autorLogin;
+    estadiaAtualizada.arquivada_em = agora;
   } else if (novoStatus === 'ativa') {
     tipoAcao = 'REATIVAR_ESTADIA';
     tituloLog = 'Estadia Reativada';
     descLog = `${autorNome} reativou a estadia "${casaNome}". O link da cozinheira voltou a aceitar pedidos.`;
-    estadias[idx].reativada_por_nome = autorNome;
-    estadias[idx].reativada_por_login = autorLogin;
-    estadias[idx].reativada_em = new Date().toISOString();
+    estadiaAtualizada.reativada_por_nome = autorNome;
+    estadiaAtualizada.reativada_por_login = autorLogin;
+    estadiaAtualizada.reativada_em = agora;
   }
 
+  if (idx !== -1) {
+    estadias[idx] = estadiaAtualizada;
+  } else {
+    estadias.unshift(estadiaAtualizada);
+  }
   salvarEstadiasLocais(estadias);
-
-  if (isSupabaseConfigured()) {
-    try {
-      await supabase
-        .from('estadias')
-        .update({
-          status: novoStatus,
-          atualizada_em: new Date().toISOString()
-        })
-        .eq('id', id);
-    } catch (e) {
-      console.warn('Supabase update status warning:', e);
-    }
-  }
 
   await registrarLogAuditoria({
     tipo_acao: tipoAcao,
@@ -401,7 +427,7 @@ export async function alterarStatusEstadia(
     usuario_login: autorLogin
   });
 
-  return estadias[idx];
+  return estadiaAtualizada;
 }
 
 /**
@@ -532,10 +558,16 @@ export async function recuperarEstadia(
 
   if (isSupabaseConfigured()) {
     try {
-      await supabase.from('estadias').upsert([estadiaFinal]);
+      const { error: errEstadia } = await supabase.from('estadias').upsert([estadiaFinal]);
+      if (errEstadia) {
+        console.warn('Erro ao restaurar estadia no Supabase:', errEstadia);
+      }
 
       if (Array.isArray(pedidosParaRestaurar) && pedidosParaRestaurar.length > 0) {
-        await supabase.from('pedidos').upsert(pedidosParaRestaurar);
+        const { error: errPedidos } = await supabase.from('pedidos').upsert(pedidosParaRestaurar);
+        if (errPedidos) {
+          console.warn('Erro ao restaurar pedidos no Supabase:', errPedidos);
+        }
       }
     } catch (e) {
       console.warn('Erro ao restaurar no Supabase, salvando localmente:', e);

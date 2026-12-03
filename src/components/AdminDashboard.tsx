@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   loginEquipe,
   logoutEquipe,
@@ -14,6 +14,10 @@ import {
   listarPedidosPorEstadia,
   listarLogsAuditoria,
   alterarStatusPedido,
+  isSupabaseConfigured,
+  classificarErroSupabase,
+  verificarSaudeSupabase,
+  StatusSaudeSupabase,
   USUARIOS_EQUIPE,
   Estadia,
   PedidoBanco,
@@ -73,7 +77,10 @@ import {
   Paperclip,
   Eye,
   CreditCard,
-  Lightbulb
+  Lightbulb,
+  Cloud,
+  CloudOff,
+  HardDrive
 } from 'lucide-react';
 
 const EMOJI_FORNECEDORES: Record<string, string> = {
@@ -100,6 +107,30 @@ interface AdminDashboardProps {
   onSelectOrderToView?: (order: any) => void;
   onAbrirCardapio?: () => void;
 }
+
+const CardErroConexao: React.FC<{
+  titulo: string;
+  mensagem: string;
+  onRetry: () => void;
+}> = ({ titulo, mensagem, onRetry }) => (
+  <div className="text-center py-12 bg-white rounded-3xl border border-amber-200 p-8 space-y-4 shadow-xs">
+    <div className="w-12 h-12 bg-amber-100 text-amber-700 rounded-2xl flex items-center justify-center mx-auto">
+      <AlertTriangle size={24} />
+    </div>
+    <div className="space-y-1.5">
+      <h4 className="font-extrabold text-stone-900 text-sm">{titulo}</h4>
+      <p className="text-xs text-stone-600 max-w-md mx-auto leading-relaxed">{mensagem}</p>
+    </div>
+    <button
+      type="button"
+      onClick={onRetry}
+      className="px-4 py-2.5 bg-amber-500 hover:bg-amber-400 text-stone-950 font-bold rounded-xl text-xs inline-flex items-center gap-2 shadow-xs transition-all cursor-pointer"
+    >
+      <RefreshCw size={14} />
+      <span>Tentar novamente</span>
+    </button>
+  </div>
+);
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   isOpen = true,
@@ -169,15 +200,24 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   // Listagem de estadias
   const [todasEstadias, setTodasEstadias] = useState<Estadia[]>([]);
   const [loadingEstadias, setLoadingEstadias] = useState(false);
+  const [erroEstadias, setErroEstadias] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<'ativas' | 'finalizadas' | 'arquivadas' | 'todas'>('ativas');
   const [searchTerm, setSearchTerm] = useState('');
 
   // Listagem de todos os pedidos (Visão Geral)
   const [pedidosGlobais, setPedidosGlobais] = useState<PedidoBanco[]>([]);
   const [loadingPedidosGlobais, setLoadingPedidosGlobais] = useState(false);
+  const [erroPedidosGlobais, setErroPedidosGlobais] = useState<string | null>(null);
   const [filtroEstadiaId, setFiltroEstadiaId] = useState<string>('todas');
   const [filtroStatusPedido, setFiltroStatusPedido] = useState<string>('ativos');
   const [buscaPedidos, setBuscaPedidos] = useState('');
+
+  // Monitoramento de saúde do Supabase
+  const [saudeDb, setSaudeDb] = useState<StatusSaudeSupabase | null>(() =>
+    isSupabaseConfigured() ? null : { ok: true, modo: 'local' }
+  );
+  const [verificandoSaude, setVerificandoSaude] = useState(false);
+  const pingInicialDisparadoRef = useRef(false);
 
   // Pedidos de uma estadia específica (Modal de lista de pedidos)
   const [estadiaModalPedidos, setEstadiaModalPedidos] = useState<Estadia | null>(null);
@@ -223,10 +263,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [toast, setToast] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  const showToast = (msg: string) => {
+  const showToast = useCallback((msg: string) => {
     setToast(msg);
     setTimeout(() => setToast(null), 3000);
-  };
+  }, []);
 
   // 1. Monitorar sessão Supabase Auth
   useEffect(() => {
@@ -260,38 +300,68 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   }, []);
 
   // 2. Carregar estadias
-  const carregarDadosEstadias = useCallback(async () => {
-    if (!session) return;
+  const carregarDadosEstadias = useCallback(async (): Promise<boolean> => {
+    if (!session) return true;
     setLoadingEstadias(true);
+    setErroEstadias(null);
     try {
       const dados = await listarEstadias({ status: 'todas' });
       setTodasEstadias(dados);
-    } catch (err: any) {
+      if (isSupabaseConfigured()) {
+        setSaudeDb((prev) => (prev && prev.ok ? prev : { ok: true, modo: 'supabase' }));
+      }
+      return true;
+    } catch (err: unknown) {
       console.error('Erro ao carregar estadias:', err);
+      const classificado = classificarErroSupabase(err);
+      setErroEstadias(classificado.mensagemAmigavel);
+      if (classificado.tipo === 'pausado_ou_rede' && isSupabaseConfigured()) {
+        setSaudeDb({
+          ok: false,
+          modo: 'supabase',
+          motivo: classificado.mensagemAmigavel
+        });
+      }
       showToast('Erro ao carregar estadias.');
+      return false;
     } finally {
       setLoadingEstadias(false);
     }
-  }, [session]);
+  }, [session, showToast]);
 
   // 3. Carregar todos os pedidos
-  const carregarPedidosGlobais = useCallback(async () => {
-    if (!session) return;
+  const carregarPedidosGlobais = useCallback(async (): Promise<boolean> => {
+    if (!session) return true;
     setLoadingPedidosGlobais(true);
+    setErroPedidosGlobais(null);
     try {
       const dados = await listarTodosPedidos();
       setPedidosGlobais(dados);
-    } catch (err: any) {
+      if (isSupabaseConfigured()) {
+        setSaudeDb((prev) => (prev && prev.ok ? prev : { ok: true, modo: 'supabase' }));
+      }
+      return true;
+    } catch (err: unknown) {
       console.error('Erro ao carregar pedidos:', err);
+      const classificado = classificarErroSupabase(err);
+      setErroPedidosGlobais(classificado.mensagemAmigavel);
+      if (classificado.tipo === 'pausado_ou_rede' && isSupabaseConfigured()) {
+        setSaudeDb({
+          ok: false,
+          modo: 'supabase',
+          motivo: classificado.mensagemAmigavel
+        });
+      }
       showToast('Erro ao carregar lista de pedidos.');
+      return false;
     } finally {
       setLoadingPedidosGlobais(false);
     }
-  }, [session]);
+  }, [session, showToast]);
 
   // 4. Carregar histórico de auditoria
-  const carregarLogsAuditoria = useCallback(async () => {
-    if (!session) return;
+  const carregarLogsAuditoria = useCallback(async (): Promise<boolean> => {
+    if (!session) return true;
     setLoadingLogs(true);
     try {
       const dados = await listarLogsAuditoria({
@@ -300,13 +370,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         busca: buscaLogs
       });
       setLogsAuditoria(dados);
-    } catch (err: any) {
+      return true;
+    } catch (err: unknown) {
       console.error('Erro ao carregar histórico:', err);
       showToast('Erro ao carregar histórico de ações.');
+      return false;
     } finally {
       setLoadingLogs(false);
     }
-  }, [session, filtroTipoLog, buscaLogs]);
+  }, [session, filtroTipoLog, buscaLogs, showToast]);
+
+  // Verificação de saúde do Supabase (silenciosa na abertura ou sob demanda no cabeçalho)
+  const checarSaudeBanco = useCallback(
+    async (mostrarFeedback = false) => {
+      setVerificandoSaude(true);
+      try {
+        const res = await verificarSaudeSupabase();
+        setSaudeDb(res);
+        if (mostrarFeedback) {
+          if (res.modo === 'local') {
+            showToast('Modo Local ativo.');
+          } else if (res.ok) {
+            showToast(`Nuvem conectada (${res.latenciaMs ?? 0} ms).`);
+          } else {
+            showToast(res.motivo || 'Supabase instável ou pausado.');
+          }
+        }
+        return res;
+      } finally {
+        setVerificandoSaude(false);
+      }
+    },
+    [showToast]
+  );
+
+  // Ping silencioso de saúde/keep-alive ao abrir o painel autenticado
+  useEffect(() => {
+    if (!session || !isOpen || !isSupabaseConfigured()) {
+      pingInicialDisparadoRef.current = false;
+      return;
+    }
+    if (pingInicialDisparadoRef.current) return;
+    const timer = setTimeout(() => {
+      if (!pingInicialDisparadoRef.current) {
+        pingInicialDisparadoRef.current = true;
+        void checarSaudeBanco(false);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [session, isOpen, checarSaudeBanco]);
 
   // Feedback e animação explícita no clique do botão de recarregar
   const [recarregandoManual, setRecarregandoManual] = useState(false);
@@ -315,7 +427,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (recarregandoManual) return;
     setRecarregandoManual(true);
     try {
-      const promessas: Promise<any>[] = [carregarDadosEstadias()];
+      const promessas: Promise<boolean>[] = [carregarDadosEstadias()];
       if (abaPrincipal === 'pedidos' || abaPrincipal === 'sugestoes') {
         promessas.push(carregarPedidosGlobais());
       } else if (abaPrincipal === 'historico') {
@@ -326,13 +438,18 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       }
 
       // Garante uma rotação contínua e perceptível de pelo menos 750ms para um feedback visual elegante
-      await Promise.all([
+      const [resultados] = await Promise.all([
         Promise.all(promessas),
         new Promise((resolve) => setTimeout(resolve, 750))
       ]);
-      showToast('Dados atualizados com sucesso!');
+      if (resultados.every(Boolean)) {
+        showToast('Dados atualizados com sucesso!');
+      } else {
+        showToast('Alguns dados não puderam ser atualizados.');
+      }
     } catch (err) {
       console.error('Erro ao recarregar dados:', err);
+      showToast('Erro ao atualizar dados.');
     } finally {
       setRecarregandoManual(false);
     }
@@ -887,6 +1004,56 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
             {session && (
               <>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const res = await checarSaudeBanco(true);
+                    if (res.ok && res.modo === 'supabase' && (erroEstadias || erroPedidosGlobais)) {
+                      carregarDadosEstadias();
+                      carregarPedidosGlobais();
+                    }
+                  }}
+                  disabled={verificandoSaude}
+                  title={
+                    saudeDb?.modo === 'local'
+                      ? 'Executando em armazenamento local do navegador (sem Supabase configurado)'
+                      : saudeDb && !saudeDb.ok
+                        ? `${saudeDb.motivo || 'Banco instável ou pausado'} — Clique para reconectar`
+                        : `Supabase conectado${saudeDb?.latenciaMs !== undefined ? ` (${saudeDb.latenciaMs} ms)` : ''} — Clique para testar`
+                  }
+                  className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold flex items-center gap-1.5 border transition-all cursor-pointer ${
+                    verificandoSaude
+                      ? 'bg-stone-900 text-stone-300 border-stone-700'
+                      : saudeDb?.modo === 'local' || !isSupabaseConfigured()
+                        ? 'bg-stone-900 text-stone-300 border-stone-700 hover:bg-stone-800'
+                        : saudeDb && !saudeDb.ok
+                          ? 'bg-red-500/20 text-red-200 border-red-400/40 hover:bg-red-500/30'
+                          : 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30 hover:bg-emerald-500/25'
+                  }`}
+                >
+                  {verificandoSaude ? (
+                    <>
+                      <RefreshCw size={12} className="animate-spin text-amber-400" />
+                      <span className="hidden md:inline">Verificando...</span>
+                    </>
+                  ) : saudeDb?.modo === 'local' || !isSupabaseConfigured() ? (
+                    <>
+                      <HardDrive size={12} className="text-stone-400" />
+                      <span className="hidden md:inline">Modo Local</span>
+                    </>
+                  ) : saudeDb && !saudeDb.ok ? (
+                    <>
+                      <CloudOff size={12} className="text-red-300" />
+                      <span>Supabase Instável/Pausado — Reconectar</span>
+                    </>
+                  ) : (
+                    <>
+                      <Cloud size={12} className="text-emerald-400" />
+                      <span className="hidden md:inline">Nuvem Conectada</span>
+                    </>
+                  )}
+                </button>
+
                 <div className="flex items-center gap-2.5 text-xs text-stone-200 bg-stone-900 px-3.5 py-1.5 rounded-xl border border-stone-800 shadow-inner">
                   <div className="w-6 h-6 rounded-lg bg-amber-500/20 text-amber-400 font-black flex items-center justify-center text-[10px] border border-amber-500/30">
                     {(session.user?.nome || session.user?.email || 'U').charAt(0).toUpperCase()}
@@ -1526,6 +1693,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <RefreshCw className="animate-spin text-amber-500" size={24} />
                     <p className="text-xs">Carregando estadias...</p>
                   </div>
+                ) : erroEstadias ? (
+                  <CardErroConexao
+                    titulo="Não foi possível carregar as estadias"
+                    mensagem={erroEstadias}
+                    onRetry={() => carregarDadosEstadias()}
+                  />
                 ) : estadias.length === 0 ? (
                   <div className="text-center py-16 bg-white rounded-3xl border border-stone-200 p-8 space-y-3">
                     <div className="w-12 h-12 bg-stone-100 text-stone-400 rounded-full flex items-center justify-center mx-auto">
@@ -1799,6 +1972,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <RefreshCw className="animate-spin text-amber-500" size={24} />
                     <p className="text-xs">Carregando pedidos...</p>
                   </div>
+                ) : erroPedidosGlobais ? (
+                  <CardErroConexao
+                    titulo="Não foi possível carregar os pedidos"
+                    mensagem={erroPedidosGlobais}
+                    onRetry={() => carregarPedidosGlobais()}
+                  />
                 ) : pedidosFiltrados.length === 0 ? (
                   <div className="text-center py-16 bg-white rounded-3xl border border-stone-200 p-8 space-y-3">
                     <div className="w-12 h-12 bg-stone-100 text-stone-400 rounded-full flex items-center justify-center mx-auto">
@@ -2319,6 +2498,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       <RefreshCw className="animate-spin text-amber-500" size={24} />
                       <p className="text-xs">Carregando sugestões de itens...</p>
                     </div>
+                  ) : erroPedidosGlobais ? (
+                    <CardErroConexao
+                      titulo="Não foi possível carregar os itens fora do menu"
+                      mensagem={erroPedidosGlobais}
+                      onRetry={() => carregarPedidosGlobais()}
+                    />
                   ) : sugestoesFiltradas.length === 0 ? (
                     <div className="text-center py-16 bg-white rounded-3xl border border-stone-200 p-8 space-y-3">
                       <div className="w-12 h-12 bg-amber-50 text-amber-600 rounded-full flex items-center justify-center mx-auto">

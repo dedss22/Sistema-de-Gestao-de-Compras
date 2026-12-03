@@ -1,6 +1,6 @@
 import { hidratarAnexosComMidia, obterPedidosIndexedDB } from '../anexoStorage';
 import { hidratarPedidosComStorage } from '../supabaseStorage';
-import { isSupabaseConfigured, supabase } from './client';
+import { comRetrySupabase, isSupabaseConfigured, supabase } from './client';
 import { obterAutorAtual } from './authService';
 import { registrarLogAuditoria } from './auditoriaService';
 import {
@@ -54,8 +54,12 @@ export async function obterEstadiaPorCodigo(codigo: string): Promise<EstadiaPubl
   const codigoLimpo = codigo.trim().toLowerCase();
 
   if (isSupabaseConfigured()) {
-    const { data, error } = await supabase.rpc('obter_estadia', {
-      p_codigo: codigoLimpo
+    const { data, error } = await comRetrySupabase(async () => {
+      const res = await supabase.rpc('obter_estadia', {
+        p_codigo: codigoLimpo
+      });
+      if (res.error) throw res.error;
+      return res;
     });
 
     if (error) throw error;
@@ -367,7 +371,10 @@ export async function alterarStatusPedido(pedidoId: string, novoStatus: StatusPe
         concluido_por_login: ped.concluido_por_login,
         concluido_em: ped.concluido_em
       };
-      await supabase.from('pedidos').update(updates).eq('id', pedidoId);
+      const { error } = await supabase.from('pedidos').update(updates).eq('id', pedidoId);
+      if (error) {
+        console.warn('Supabase status update warning:', error);
+      }
     } catch (err) {
       console.warn('Supabase status update warning:', err);
     }
@@ -582,7 +589,7 @@ export async function editarItensPedido(
   // 2. Atualizar no Supabase se configurado
   if (isSupabaseConfigured()) {
     try {
-      await supabase
+      const { error } = await supabase
         .from('pedidos')
         .update({
           itens: novosItens,
@@ -591,6 +598,9 @@ export async function editarItensPedido(
           editado_em: agora
         })
         .eq('id', pedidoId);
+      if (error) {
+        console.warn('Erro ao atualizar itens no Supabase:', error);
+      }
     } catch (err) {
       console.warn('Erro ao atualizar itens no Supabase:', err);
     }
@@ -622,11 +632,15 @@ export async function editarItensPedido(
  */
 export async function listarPedidosPorEstadia(estadiaId: string): Promise<PedidoBanco[]> {
   if (isSupabaseConfigured()) {
-    const { data, error } = await supabase
-      .from('pedidos')
-      .select('*, estadia:estadias(id, casa, titular, funcionario, entrada, saida, hospedes, status)')
-      .eq('estadia_id', estadiaId)
-      .order('numero', { ascending: false });
+    const { data, error } = await comRetrySupabase(async () => {
+      const res = await supabase
+        .from('pedidos')
+        .select('*, estadia:estadias(id, casa, titular, funcionario, entrada, saida, hospedes, status)')
+        .eq('estadia_id', estadiaId)
+        .order('numero', { ascending: false });
+      if (res.error) throw res.error;
+      return res;
+    });
 
     if (error) throw error;
     const pedidosMapeados: PedidoBanco[] = ((data as PedidoBanco[]) || []).map((p) => ({
@@ -674,15 +688,19 @@ export async function listarPedidosPorEstadia(estadiaId: string): Promise<Pedido
  */
 export async function listarTodosPedidos(): Promise<PedidoBanco[]> {
   if (isSupabaseConfigured()) {
-    const { data, error } = await supabase
-      .from('pedidos')
-      .select(
-        `
+    const { data, error } = await comRetrySupabase(async () => {
+      const res = await supabase
+        .from('pedidos')
+        .select(
+          `
         *,
         estadia:estadias(id, casa, titular, funcionario, entrada, saida, hospedes, status)
       `
-      )
-      .order('finalizado_em', { ascending: false });
+        )
+        .order('finalizado_em', { ascending: false });
+      if (res.error) throw res.error;
+      return res;
+    });
 
     if (error) throw error;
     const pedidosMapeados: PedidoBanco[] = ((data as PedidoBanco[]) || []).map((p) => ({
